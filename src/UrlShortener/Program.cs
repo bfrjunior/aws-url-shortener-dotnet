@@ -1,44 +1,47 @@
+using Microsoft.EntityFrameworkCore;
+using UrlShortener.Data;
+using UrlShortener.Models;
+
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
-// Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+builder.Services.AddDbContext<AppDbContext>(o =>
+    o.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddAWSLambdaHosting(LambdaEventSource.HttpApi);
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
-{
-    app.UseSwagger();
-    app.UseSwaggerUI();
-}
+app.UseSwagger();
+app.UseSwaggerUI();
 
-app.UseHttpsRedirection();
-
-var summaries = new[]
+// POST /shorten
+app.MapPost("/shorten", async (string longUrl, AppDbContext db, HttpContext ctx) =>
 {
-    "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
-};
+    if (!Uri.TryCreate(longUrl, UriKind.Absolute, out _))
+        return Results.BadRequest("URL inválida.");
 
-app.MapGet("/weatherforecast", () =>
+    var code = Guid.NewGuid().ToString()[..7];
+    var shortened = new ShortenedUrl
+    {
+        Id = Guid.NewGuid(),
+        LongUrl = longUrl,
+        Code = code,
+        CreatedAt = DateTime.UtcNow
+    };
+
+    db.ShortenedUrls.Add(shortened);
+    await db.SaveChangesAsync();
+
+    var shortUrl = $"{ctx.Request.Scheme}://{ctx.Request.Host}/{code}";
+    return Results.Ok(shortUrl);
+});
+
+// GET /{code}
+app.MapGet("/{code}", async (string code, AppDbContext db) =>
 {
-    var forecast =  Enumerable.Range(1, 5).Select(index =>
-        new WeatherForecast
-        (
-            DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
-            Random.Shared.Next(-20, 55),
-            summaries[Random.Shared.Next(summaries.Length)]
-        ))
-        .ToArray();
-    return forecast;
-})
-.WithName("GetWeatherForecast")
-.WithOpenApi();
+    var url = await db.ShortenedUrls.FirstOrDefaultAsync(u => u.Code == code);
+    return url is null ? Results.NotFound() : Results.Redirect(url.LongUrl);
+});
 
 app.Run();
-
-record WeatherForecast(DateOnly Date, int TemperatureC, string? Summary)
-{
-    public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
-}
